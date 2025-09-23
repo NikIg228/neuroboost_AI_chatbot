@@ -2,6 +2,7 @@ import json
 import os
 import re
 import logging
+import time
 from typing import Dict, List, Any
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +32,24 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"]
 )
+
+# HTTP middleware для детального логирования запросов/ответов
+@app.middleware("http")
+async def log_requests(request, call_next):
+    start = time.perf_counter()
+    method = getattr(request, "method", "?")
+    path = getattr(request, "url", request.url if hasattr(request, "url") else "?")
+    origin = request.headers.get("origin")
+    logger.info(f"HTTP {method} {path} origin={origin or '-'} -> started")
+    try:
+        response = await call_next(request)
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logger.info(f"HTTP {method} {path} status={getattr(response, 'status_code', '?')} in {duration_ms}ms")
+        return response
+    except Exception as e:
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logger.error(f"HTTP {method} {path} failed in {duration_ms}ms: {e}")
+        raise
 
 # Модели данных
 class ChatRequest(BaseModel):
@@ -160,7 +179,7 @@ async def call_openrouter_api(message: str) -> str:
     try:
         client = get_openai_client()
         model = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o")
-
+        t0 = time.perf_counter()
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -176,9 +195,11 @@ async def call_openrouter_api(message: str) -> str:
             max_tokens=10000,
             temperature=0.7
         )
-
+        duration_ms = int((time.perf_counter() - t0) * 1000)
         reply_text = (response.choices[0].message.content or "").strip()
-        logger.info(f"Длина ответа модели: {len(reply_text)} символов")
+        logger.info(
+            f"OpenRouter model={model} tokens≈? duration={duration_ms}ms reply_len={len(reply_text)}"
+        )
         return reply_text
 
     except HTTPException as http_err:
@@ -225,7 +246,7 @@ async def chat(request: ChatRequest):
             try:
                 logger.info(f"Пытаемся использовать OpenRouter для: '{message}'")
                 reply = await call_openrouter_api(message)
-                logger.info(f"OpenRouter ответил успешно")
+                logger.info(f"Ответ готов source=openrouter len={len(reply)}")
                 return ChatResponse(reply=reply, source="openrouter")
             except HTTPException as e:
                 logger.error(f"OpenRouter недоступен: {e.detail}")
@@ -236,7 +257,7 @@ async def chat(request: ChatRequest):
         try:
             logger.info(f"Пытаемся использовать OpenRouter для общего вопроса: '{message}'")
             reply = await call_openrouter_api(message)
-            logger.info(f"OpenRouter ответил успешно на общий вопрос")
+            logger.info(f"Ответ готов source=openrouter len={len(reply)}")
             return ChatResponse(reply=reply, source="openrouter")
         except HTTPException as e:
             logger.error(f"OpenRouter недоступен для общего вопроса: {e.detail}")
@@ -272,7 +293,7 @@ async def get_faq():
 async def debug_config():
     has_api_key = bool(os.getenv("OPENROUTER_API_KEY"))
     base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
-    model = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o")
+    model = os.getenv("OPENROUTER_MODEL", "openai/gpt-5")
     site_url = os.getenv("OPENROUTER_SITE_URL", "https://www.neuroboost.kz")
     app_title = os.getenv("OPENROUTER_APP_TITLE", "NeuroBoost Chatbot")
     api_key_length = len(os.getenv("OPENROUTER_API_KEY", "")) if os.getenv("OPENROUTER_API_KEY") else 0
@@ -291,6 +312,6 @@ async def debug_config():
 
 if __name__ == "__main__":
     import uvicorn
-    host = os.getenv("HOST", "127.0.0.1")
+    host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host=host, port=port)
