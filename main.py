@@ -19,13 +19,15 @@ load_dotenv()
 app = FastAPI(title="NeuroBoost Chatbot API", version="1.0.0")
 
 # Настройка CORS
-allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "https://www.neuroboost.kz")
+allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "*")
 allowed_origins = [origin.strip() for origin in allowed_origins_env.split(",") if origin.strip()]
+is_wildcard = len(allowed_origins) == 1 and allowed_origins[0] == "*"
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_origins=["*"] if is_wildcard else allowed_origins,
+    # Важно: wildcard нельзя использовать вместе с credentials
+    allow_credentials=False if is_wildcard else True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"]
 )
@@ -164,18 +166,20 @@ async def call_openrouter_api(message: str) -> str:
             messages=[
                 {
                     "role": "system",
-                    "content": "Ты умный помощник компании NeuroBoost, специализирующейся на решениях ИИ. Отвечай дружелюбно и профессионально на языке вопроса."
+                    "content": "Ты умный помощник компании NeuroBoost, специализирующейся на решениях ИИ. Отвечай дружелюбно и профессионально на языке вопроса. Используй эмодзи для красочности ответа, но в меру"
                 },
                 {
                     "role": "user",
                     "content": message
                 }
             ],
-            max_tokens=500,
+            max_tokens=10000,
             temperature=0.7
         )
 
-        return response.choices[0].message.content.strip()
+        reply_text = (response.choices[0].message.content or "").strip()
+        logger.info(f"Длина ответа модели: {len(reply_text)} символов")
+        return reply_text
 
     except HTTPException as http_err:
         # Пробрасываем уже сформированную HTTP ошибку (например, нет API ключа)
